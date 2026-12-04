@@ -46,8 +46,8 @@ function saveState() {
 function init() {
   loadState();
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x071014);
-  scene.fog = new THREE.FogExp2(0x071014, 0.022);
+  scene.background = new THREE.Color(0x0a1a1e);
+  scene.fog = new THREE.FogExp2(0x0a1a1e, 0.018);
 
   camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 140);
   camera.position.set(0, 0.7, 11.2);
@@ -56,7 +56,7 @@ function init() {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.25;
+  renderer.toneMappingExposure = 1.45;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   container.appendChild(renderer.domElement);
@@ -64,7 +64,7 @@ function init() {
   ambient = new THREE.AmbientLight(0x8ab0c0, 0.28);
   scene.add(ambient);
 
-  keyLight = new THREE.DirectionalLight(0xfff6e0, 1.6);
+  keyLight = new THREE.DirectionalLight(0xfff8e8, 2.1);
   keyLight.position.set(4, 10, 6);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(1024, 1024);
@@ -155,13 +155,13 @@ function createEnvironment() {
       tankGroup.add(stone);
     }
 
-    const plantCount = 4 + Math.floor(Math.random() * 3);
+    const plantCount = 6 + Math.floor(Math.random() * 4);
     for (let p = 0; p < plantCount; p++) {
       const h = 0.7 + Math.random() * 1.4;
       const plant = new THREE.Mesh(
         new THREE.ConeGeometry(0.07 + Math.random() * 0.08, h, 6),
         new THREE.MeshStandardMaterial({
-          color: new THREE.Color().setHSL(0.33 + Math.random() * 0.06, 0.5, 0.3 + Math.random() * 0.15),
+          color: new THREE.Color().setHSL(0.35 + Math.random() * 0.05, 0.55, 0.35 + Math.random() * 0.18),
           roughness: 0.7
         })
       );
@@ -218,7 +218,7 @@ function createFish() {
 }
 
 function createParticles() {
-  const count = 1600;
+  const count = 2400;
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(count * 3);
   const totalW = SEGMENTS * SEGMENT_WIDTH;
@@ -287,22 +287,54 @@ function logEvent(type, data = {}) {
 
 function startRecording() {
   if (isRecording) return;
+  const canvas = renderer.domElement;
+  if (!canvas.captureStream) {
+    alert('Trình duyệt không hỗ trợ ghi video canvas. Sẽ chỉ lưu JSON + ảnh.');
+    captureSnapshot();
+    return;
+  }
+  const stream = canvas.captureStream(30);
+  const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  let mime = types.find(t => MediaRecorder.isTypeSupported?.(t)) || '';
   try {
-    const stream = renderer.domElement.captureStream(30);
-    mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9' });
+    mediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
   } catch (e) {
-    mediaRecorder = new MediaRecorder(renderer.domElement.captureStream(30));
+    console.warn(e);
+    captureSnapshot();
+    return;
   }
   recordedChunks = [];
   recordEvents.length = 0;
   recordStart = performance.now();
-  mediaRecorder.ondataavailable = (e) => { if (e.data.size) recordedChunks.push(e.data); };
+  mediaRecorder.ondataavailable = (e) => { if (e.data?.size) recordedChunks.push(e.data); };
   mediaRecorder.onstop = downloadRecording;
-  mediaRecorder.start(200);
+  mediaRecorder.start(250);
   isRecording = true;
   const btn = document.getElementById('btn-record');
   btn.textContent = 'Stop';
   btn.classList.add('active');
+}
+
+function captureSnapshot() {
+  const ts = Date.now();
+  renderer.domElement.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `be-xanh-snap-${ts}.png`;
+    a.click();
+  }, 'image/png');
+  const json = {
+    app: 'be-xanh-vo-han',
+    type: 'snapshot',
+    fishProgress,
+    lightMode,
+    recordedAt: new Date().toISOString()
+  };
+  const j = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
+  const ja = document.createElement('a');
+  ja.href = URL.createObjectURL(j);
+  ja.download = `be-xanh-snap-${ts}.json`;
+  ja.click();
 }
 
 function stopRecording() {
