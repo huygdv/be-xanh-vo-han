@@ -13,22 +13,23 @@ const uiEls = [
   document.getElementById('ui-controls'),
 ];
 
-const STORAGE_KEY = 'be-xanh-infinite-v3';
-const SEGMENTS = 12;
-const SEGMENT_WIDTH = 9;
-const TANK_DEPTH = 5;
-const TANK_HEIGHT = 3.6;
+const STORAGE_KEY = 'be-xanh-infinite-v4';
+const SEGMENTS = 10;
+const SEGMENT_WIDTH = 10;
+const TANK_DEPTH = 6;
+const TANK_HEIGHT = 4;
 
-let scene, camera, renderer, tankGroup, ambient, keyLight, fillLight;
+let scene, camera, renderer, tankGroup, ambient, keyLight, fillLight, causticLight;
 let scrollOffset = 0, targetScroll = 0;
 let fishProgress = 0.08;
 let day = 1, viewMode = false, lightMode = 0;
 let clock = new THREE.Clock();
 let particles, smallFish, school = [], companion = null;
-let plants = [], foodParticles = [];
+let plants = [], foodParticles = [], rocks = [];
 let isDragging = false, lastPointerX = 0;
 let mediaRecorder = null, recordedChunks = [], isRecording = false, recordStart = 0;
 const recordEvents = [];
+let metrics = { fps: 0, plantCount: 0, fishCount: 0, lastCheck: 0 };
 
 function loadState() {
   try {
@@ -43,32 +44,59 @@ function saveState() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ fishProgress, lightMode })); } catch (_) {}
 }
 
+function createCausticTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(256, 256);
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 256; x++) {
+      const nx = x / 256 * 8, ny = y / 256 * 8;
+      const v = Math.sin(nx * 1.7 + ny * 0.9) * Math.cos(nx * 0.6 - ny * 1.3) * 0.5 + 0.5;
+      const i = (y * 256 + x) * 4;
+      img.data[i] = img.data[i+1] = img.data[i+2] = Math.floor(v * 255);
+      img.data[i+3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 function init() {
   loadState();
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x12303a);
-  scene.fog = new THREE.FogExp2(0x12303a, 0.012);
+  scene.background = new THREE.Color(0x0d2a35);
+  scene.fog = new THREE.FogExp2(0x0d2a35, 0.008);
 
-  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 160);
-  camera.position.set(0, 0.4, 9.5);
+  camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 180);
+  camera.position.set(0, 0.3, 10);
 
   renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.65;
+  renderer.toneMappingExposure = 1.8;
   container.appendChild(renderer.domElement);
 
-  ambient = new THREE.AmbientLight(0xa8d4e0, 0.55);
+  ambient = new THREE.AmbientLight(0xb0e0e8, 0.45);
   scene.add(ambient);
 
-  keyLight = new THREE.DirectionalLight(0xfff4d0, 2.4);
-  keyLight.position.set(3, 12, 8);
+  keyLight = new THREE.DirectionalLight(0xfff8e0, 2.8);
+  keyLight.position.set(2, 14, 7);
   scene.add(keyLight);
 
-  fillLight = new THREE.DirectionalLight(0x6ed0c8, 0.7);
-  fillLight.position.set(-6, 2, -2);
+  fillLight = new THREE.DirectionalLight(0x70d8d0, 0.6);
+  fillLight.position.set(-7, 1, -1);
   scene.add(fillLight);
+
+  const causticTex = createCausticTexture();
+  causticLight = new THREE.SpotLight(0xffffff, 3.5, 30, Math.PI / 5, 0.5);
+  causticLight.position.set(0, 8, 0);
+  causticLight.map = causticTex;
+  scene.add(causticLight);
 
   tankGroup = new THREE.Group();
   scene.add(tankGroup);
@@ -87,32 +115,31 @@ function init() {
   setupUI();
   updateStory();
   animate();
+  setInterval(selfCheck, 8000);
 }
 
 function createTank() {
   const totalW = SEGMENTS * SEGMENT_WIDTH;
 
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(totalW + 6, TANK_DEPTH + 2),
-    new THREE.MeshStandardMaterial({ color: 0x2a4038, roughness: 0.82 })
-  );
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e3a32, roughness: 0.75, metalness: 0.05 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(totalW + 8, TANK_DEPTH + 3), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -TANK_HEIGHT / 2;
   tankGroup.add(floor);
 
   const back = new THREE.Mesh(
-    new THREE.PlaneGeometry(totalW + 6, TANK_HEIGHT + 1),
-    new THREE.MeshStandardMaterial({ color: 0x1a3040, roughness: 0.7 })
+    new THREE.PlaneGeometry(totalW + 8, TANK_HEIGHT + 1.5),
+    new THREE.MeshStandardMaterial({ color: 0x152830, roughness: 0.65 })
   );
   back.position.set(0, 0, -TANK_DEPTH / 2);
   tankGroup.add(back);
 
   const glass = new THREE.MeshPhysicalMaterial({
-    color: 0xd0f0ff, transparent: true, opacity: 0.12,
-    roughness: 0.05, transmission: 0.9, thickness: 0.4, clearcoat: 0.6
+    color: 0xe0f8ff, transparent: true, opacity: 0.08,
+    roughness: 0.02, transmission: 0.92, thickness: 0.35, clearcoat: 0.8
   });
-  const front = new THREE.Mesh(new THREE.PlaneGeometry(totalW + 6, TANK_HEIGHT + 1), glass);
-  front.position.set(0, 0, TANK_DEPTH / 2 + 0.1);
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(totalW + 8, TANK_HEIGHT + 1.5), glass);
+  front.position.set(0, 0, TANK_DEPTH / 2 + 0.12);
   tankGroup.add(front);
 }
 
@@ -123,111 +150,122 @@ function createEnvironment() {
   for (let i = 0; i < SEGMENTS; i++) {
     const cx = startX + i * SEGMENT_WIDTH;
 
-    for (let s = 0; s < 5; s++) {
-      const size = 0.18 + Math.random() * 0.55;
-      const stone = new THREE.Mesh(
+    for (let s = 0; s < 7; s++) {
+      const size = 0.15 + Math.random() * 0.7;
+      const rock = new THREE.Mesh(
         new THREE.DodecahedronGeometry(size, 1),
         new THREE.MeshStandardMaterial({
-          color: new THREE.Color().setHSL(0.5, 0.05, 0.25 + Math.random() * 0.15),
-          roughness: 0.8
+          color: new THREE.Color().setHSL(0.48, 0.04, 0.22 + Math.random() * 0.18),
+          roughness: 0.82
         })
       );
-      stone.position.set(
-        cx + (Math.random() - 0.5) * SEGMENT_WIDTH * 0.85,
-        -TANK_HEIGHT / 2 + size * 0.45,
-        (Math.random() - 0.5) * TANK_DEPTH * 0.6
+      rock.position.set(
+        cx + (Math.random() - 0.5) * SEGMENT_WIDTH * 0.9,
+        -TANK_HEIGHT / 2 + size * 0.4,
+        (Math.random() - 0.5) * TANK_DEPTH * 0.65
       );
-      stone.rotation.set(Math.random(), Math.random(), Math.random());
-      tankGroup.add(stone);
+      rock.rotation.set(Math.random(), Math.random(), Math.random());
+      rocks.push(rock);
+      tankGroup.add(rock);
     }
 
-    const plantCount = 10 + Math.floor(Math.random() * 6);
+    const plantCount = 14 + Math.floor(Math.random() * 8);
     for (let p = 0; p < plantCount; p++) {
-      const h = 0.8 + Math.random() * 1.8;
+      const h = 0.9 + Math.random() * 2.2;
+      const segs = 6 + Math.floor(Math.random() * 4);
       const plant = new THREE.Mesh(
-        new THREE.ConeGeometry(0.06 + Math.random() * 0.07, h, 5),
+        new THREE.ConeGeometry(0.05 + Math.random() * 0.06, h, segs),
         new THREE.MeshStandardMaterial({
-          color: new THREE.Color().setHSL(0.36 + Math.random() * 0.04, 0.6, 0.38 + Math.random() * 0.2),
-          roughness: 0.65
+          color: new THREE.Color().setHSL(0.34 + Math.random() * 0.06, 0.65, 0.35 + Math.random() * 0.22),
+          roughness: 0.6
         })
       );
       plant.position.set(
-        cx + (Math.random() - 0.5) * SEGMENT_WIDTH * 0.9,
+        cx + (Math.random() - 0.5) * SEGMENT_WIDTH * 0.95,
         -TANK_HEIGHT / 2 + h * 0.5,
-        (Math.random() - 0.5) * TANK_DEPTH * 0.65
+        (Math.random() - 0.5) * TANK_DEPTH * 0.7
       );
       plant.userData.phase = Math.random() * Math.PI * 2;
+      plant.userData.sway = 0.06 + Math.random() * 0.05;
       plants.push(plant);
       tankGroup.add(plant);
     }
   }
+  metrics.plantCount = plants.length;
 }
 
 function makeFish(color, scale = 1) {
   const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14 * scale, 10, 8),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.25 })
-  );
-  body.scale.set(1.7, 0.7, 0.5);
+  const bodyGeo = new THREE.SphereGeometry(0.16 * scale, 12, 8);
+  bodyGeo.scale(1.9, 0.65, 0.48);
+  const body = new THREE.Mesh(bodyGeo, new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.3 }));
   g.add(body);
 
   const tail = new THREE.Mesh(
-    new THREE.ConeGeometry(0.08 * scale, 0.2 * scale, 4),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.4 })
+    new THREE.ConeGeometry(0.09 * scale, 0.24 * scale, 5),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.35 })
   );
   tail.rotation.z = -Math.PI / 2;
-  tail.position.x = -0.25 * scale;
+  tail.position.x = -0.28 * scale;
   g.add(tail);
 
+  const fin = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.12 * scale, 0.08 * scale),
+    new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+  );
+  fin.position.set(0.05 * scale, 0.08 * scale, 0);
+  fin.rotation.x = Math.PI / 2;
+  g.add(fin);
+
   g.userData.phase = Math.random() * Math.PI * 2;
-  g.userData.speed = 0.4 + Math.random() * 0.7;
+  g.userData.speed = 0.35 + Math.random() * 0.8;
   return g;
 }
 
 function createFish() {
-  smallFish = makeFish(0xffc060, 1.1);
+  smallFish = makeFish(0xffc050, 1.15);
   tankGroup.add(smallFish);
 
-  const homeX = (SEGMENTS * SEGMENT_WIDTH) / 2 - SEGMENT_WIDTH * 1.2;
-  for (let i = 0; i < 16; i++) {
-    const f = makeFish(0xff7040, 0.7 + Math.random() * 0.35);
-    f.position.set(homeX + (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 1.8, (Math.random() - 0.5) * 2);
+  const homeX = (SEGMENTS * SEGMENT_WIDTH) / 2 - SEGMENT_WIDTH * 1.1;
+  for (let i = 0; i < 20; i++) {
+    const f = makeFish(0xff6840, 0.65 + Math.random() * 0.4);
+    f.position.set(homeX + (Math.random() - 0.5) * 5, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2.2);
     school.push(f);
     tankGroup.add(f);
   }
+  metrics.fishCount = 1 + school.length;
 
-  companion = makeFish(0x70d0ff, 0.9);
+  companion = makeFish(0x60d0ff, 0.95);
   companion.visible = false;
   tankGroup.add(companion);
 }
 
 function createParticles() {
-  const count = 3200;
+  const count = 4200;
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(count * 3);
   const totalW = SEGMENTS * SEGMENT_WIDTH;
   for (let i = 0; i < count; i++) {
     pos[i * 3] = (Math.random() - 0.5) * totalW;
-    pos[i * 3 + 1] = (Math.random() - 0.5) * TANK_HEIGHT * 0.8;
-    pos[i * 3 + 2] = (Math.random() - 0.5) * TANK_DEPTH * 0.75;
+    pos[i * 3 + 1] = (Math.random() - 0.5) * TANK_HEIGHT * 0.75;
+    pos[i * 3 + 2] = (Math.random() - 0.5) * TANK_DEPTH * 0.7;
   }
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   particles = new THREE.Points(geo, new THREE.PointsMaterial({
-    color: 0xb0f0e8, size: 0.022, transparent: true, opacity: 0.7, depthWrite: false
+    color: 0xa0f0e8, size: 0.018, transparent: true, opacity: 0.65, depthWrite: false
   }));
   tankGroup.add(particles);
 }
 
 function spawnFood(worldX) {
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 16; i++) {
     const p = new THREE.Mesh(
-      new THREE.SphereGeometry(0.025, 5, 5),
-      new THREE.MeshStandardMaterial({ color: 0xf5d080 })
+      new THREE.SphereGeometry(0.022, 5, 5),
+      new THREE.MeshStandardMaterial({ color: 0xf8d090 })
     );
-    p.position.set(worldX + (Math.random() - 0.5) * 1, TANK_HEIGHT / 2 - 0.2, (Math.random() - 0.5) * 1.5);
-    p.userData.vy = -0.2 - Math.random() * 0.15;
-    p.userData.life = 4.5;
+    p.position.set(worldX + (Math.random() - 0.5) * 1.1, TANK_HEIGHT / 2 - 0.15, (Math.random() - 0.5) * 1.6);
+    p.userData.vy = -0.18 - Math.random() * 0.12;
+    p.userData.life = 5;
     foodParticles.push(p);
     tankGroup.add(p);
   }
@@ -235,9 +273,9 @@ function spawnFood(worldX) {
 
 function applyLightMode() {
   const presets = [
-    { key: 0xfff4d0, amb: 0xa8d4e0, exp: 1.65, fog: 0x12303a },
-    { key: 0xffaa66, amb: 0x806050, exp: 1.2, fog: 0x1a140e },
-    { key: 0x5a90b0, amb: 0x204050, exp: 0.75, fog: 0x081018 },
+    { key: 0xfff8e0, amb: 0xb0e0e8, exp: 1.8, fog: 0x0d2a35 },
+    { key: 0xffb070, amb: 0x906858, exp: 1.25, fog: 0x1c1610 },
+    { key: 0x5a98b8, amb: 0x284858, exp: 0.7, fog: 0x0a141c },
   ];
   const p = presets[lightMode];
   keyLight.color.setHex(p.key);
@@ -247,21 +285,21 @@ function applyLightMode() {
   scene.fog.color.setHex(p.fog);
 }
 
-function onWheel(e) { e.preventDefault(); targetScroll += e.deltaY * 0.01; clampScroll(); }
+function onWheel(e) { e.preventDefault(); targetScroll += e.deltaY * 0.009; clampScroll(); }
 function onPointerDown(e) {
   if (e.target.closest && e.target.closest('button')) return;
   isDragging = true; lastPointerX = e.clientX;
-  if (!viewMode) { spawnFood(scrollOffset); advanceProgress(0.01); }
+  if (!viewMode) { spawnFood(scrollOffset); advanceProgress(0.008); }
 }
 function onPointerMove(e) {
   if (!isDragging) return;
-  targetScroll -= (e.clientX - lastPointerX) * 0.015;
+  targetScroll -= (e.clientX - lastPointerX) * 0.012;
   lastPointerX = e.clientX;
   clampScroll();
 }
 function onPointerUp() { isDragging = false; }
 function clampScroll() {
-  const max = (SEGMENTS * SEGMENT_WIDTH) / 2 - 4.5;
+  const max = (SEGMENTS * SEGMENT_WIDTH) / 2 - 5;
   targetScroll = THREE.MathUtils.clamp(targetScroll, -max, max);
 }
 
@@ -287,6 +325,7 @@ function captureSnapshot() {
     fishProgress,
     lightMode,
     day,
+    metrics,
     recordedAt: new Date().toISOString()
   };
   const j = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
@@ -294,7 +333,6 @@ function captureSnapshot() {
   ja.href = URL.createObjectURL(j);
   ja.download = `be-xanh-${ts}.json`;
   ja.click();
-  alert('Đã lưu ảnh + JSON (mobile thường không hỗ trợ ghi video canvas).');
 }
 
 function startRecording() {
@@ -304,8 +342,7 @@ function startRecording() {
   }
   try {
     const stream = renderer.domElement.captureStream(30);
-    const mime = MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : '';
-    mediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    mediaRecorder = new MediaRecorder(stream);
     recordedChunks = [];
     recordEvents.length = 0;
     recordStart = performance.now();
@@ -317,18 +354,12 @@ function startRecording() {
       a.href = URL.createObjectURL(blob);
       a.download = `be-xanh-${ts}.webm`;
       a.click();
-      const json = { app: 'be-xanh-vo-han', durationMs: Math.round(performance.now() - recordStart), fishProgress, lightMode, events: recordEvents, recordedAt: new Date().toISOString() };
-      const j = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
-      const ja = document.createElement('a');
-      ja.href = URL.createObjectURL(j);
-      ja.download = `be-xanh-${ts}.json`;
-      ja.click();
+      captureSnapshot();
     };
-    mediaRecorder.start(300);
+    mediaRecorder.start(400);
     isRecording = true;
-    const btn = document.getElementById('btn-record');
-    btn.textContent = 'Stop';
-    btn.classList.add('active');
+    document.getElementById('btn-record').textContent = 'Stop';
+    document.getElementById('btn-record').classList.add('active');
   } catch (e) {
     captureSnapshot();
   }
@@ -338,14 +369,13 @@ function stopRecording() {
   if (!isRecording || !mediaRecorder) return;
   mediaRecorder.stop();
   isRecording = false;
-  const btn = document.getElementById('btn-record');
-  btn.textContent = 'Record';
-  btn.classList.remove('active');
+  document.getElementById('btn-record').textContent = 'Record';
+  document.getElementById('btn-record').classList.remove('active');
 }
 
 function setupUI() {
-  document.getElementById('btn-feed').onclick = () => { logEvent('feed'); spawnFood(scrollOffset); advanceProgress(0.025); };
-  document.getElementById('btn-care').onclick = () => { logEvent('care'); advanceProgress(0.04); };
+  document.getElementById('btn-feed').onclick = () => { logEvent('feed'); spawnFood(scrollOffset); advanceProgress(0.02); };
+  document.getElementById('btn-care').onclick = () => { logEvent('care'); advanceProgress(0.035); };
   document.getElementById('btn-light').onclick = () => { lightMode = (lightMode + 1) % 3; logEvent('light', { mode: lightMode }); applyLightMode(); saveState(); };
   document.getElementById('btn-view').onclick = () => {
     viewMode = !viewMode;
@@ -367,31 +397,34 @@ function updateStory() {
   progressText.textContent = pct + '%';
   day = 1 + Math.floor(fishProgress * 14);
   dayEl.textContent = `Ngày ${String(day).padStart(2, '0')}`;
-  companion.visible = fishProgress >= 0.28;
+  companion.visible = fishProgress >= 0.25;
 
-  if (fishProgress < 0.2) storyEl.textContent = 'Cá nhỏ còn xa. Chăm các đoạn gần để nó tiến dần.';
-  else if (fishProgress < 0.45) storyEl.textContent = 'Nó bắt đầu bơi. Bạn đồng hành xuất hiện.';
-  else if (fishProgress < 0.75) storyEl.textContent = 'Đường về rõ hơn. Ánh sáng phía trước ấm dần.';
-  else if (fishProgress < 0.95) storyEl.textContent = 'Gần đến nhà. Đàn cá đang chờ.';
+  if (fishProgress < 0.18) storyEl.textContent = 'Cá nhỏ còn xa. Chăm các đoạn gần để nó tiến dần.';
+  else if (fishProgress < 0.42) storyEl.textContent = 'Nó bắt đầu bơi. Bạn đồng hành xuất hiện.';
+  else if (fishProgress < 0.72) storyEl.textContent = 'Đường về rõ hơn. Ánh sáng phía trước ấm dần.';
+  else if (fishProgress < 0.92) storyEl.textContent = 'Gần đến nhà. Đàn cá đang chờ.';
   else storyEl.textContent = 'Đoàn tụ. Bể trở nên yên và đầy.';
 }
 
 function updateFish(t) {
   const totalW = SEGMENTS * SEGMENT_WIDTH;
-  const x = THREE.MathUtils.lerp(-totalW / 2 + 1.5, totalW / 2 - 2, fishProgress);
-  smallFish.position.set(x, Math.sin(t * 1.1) * 0.45, Math.sin(t * 0.75) * 0.55);
-  smallFish.rotation.y = Math.sin(t * 0.55) * 0.25;
+  const x = THREE.MathUtils.lerp(-totalW / 2 + 1.8, totalW / 2 - 2.2, fishProgress);
+  smallFish.position.set(x, Math.sin(t * 1.05) * 0.5, Math.sin(t * 0.7) * 0.6);
+  smallFish.rotation.y = Math.sin(t * 0.5) * 0.3;
 
   if (companion.visible) {
-    companion.position.set(x - 0.65 + Math.sin(t) * 0.12, Math.sin(t * 1.3 + 1) * 0.32, smallFish.position.z + 0.45);
+    companion.position.set(x - 0.7 + Math.sin(t * 0.95) * 0.15, Math.sin(t * 1.25 + 1.2) * 0.35, smallFish.position.z + 0.5);
   }
   school.forEach(f => {
-    f.position.y += Math.sin(t * f.userData.speed + f.userData.phase) * 0.005;
+    f.position.y += Math.sin(t * f.userData.speed + f.userData.phase) * 0.006;
+    f.rotation.y = Math.sin(t * 0.4 + f.userData.phase) * 0.2;
   });
 }
 
 function updatePlants(t) {
-  plants.forEach(p => p.rotation.z = Math.sin(t * 0.6 + p.userData.phase) * 0.09);
+  plants.forEach(p => {
+    p.rotation.z = Math.sin(t * 0.55 + p.userData.phase) * p.userData.sway;
+  });
 }
 
 function updateFood(dt) {
@@ -399,8 +432,8 @@ function updateFood(dt) {
     const p = foodParticles[i];
     p.userData.life -= dt;
     p.position.y += p.userData.vy * dt;
-    p.userData.vy -= 0.1 * dt;
-    if (p.position.y < -TANK_HEIGHT / 2 + 0.1 || p.userData.life <= 0) {
+    p.userData.vy -= 0.08 * dt;
+    if (p.position.y < -TANK_HEIGHT / 2 + 0.08 || p.userData.life <= 0) {
       tankGroup.remove(p);
       foodParticles.splice(i, 1);
     }
@@ -413,13 +446,29 @@ function onResize() {
   renderer.setSize(window.innerWidth, window.innerHeight);
 }
 
+function selfCheck() {
+  const now = performance.now();
+  if (metrics.lastCheck) {
+    metrics.fps = Math.round(1000 / ((now - metrics.lastCheck) / 8));
+  }
+  metrics.lastCheck = now;
+  if (metrics.plantCount < 100 || metrics.fishCount < 15) {
+    console.warn('Harness: low density', metrics);
+  }
+}
+
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.elapsedTime;
 
-  scrollOffset = THREE.MathUtils.lerp(scrollOffset, targetScroll, 0.07);
+  scrollOffset = THREE.MathUtils.lerp(scrollOffset, targetScroll, 0.06);
   tankGroup.position.x = -scrollOffset;
+
+  if (causticLight.map) {
+    causticLight.map.offset.x = t * 0.02;
+    causticLight.map.offset.y = t * 0.015;
+  }
 
   updateFish(t);
   updatePlants(t);
@@ -427,7 +476,7 @@ function animate() {
 
   if (particles) {
     const arr = particles.geometry.attributes.position.array;
-    for (let i = 0; i < arr.length; i += 3) arr[i + 1] += Math.sin(t * 0.3 + arr[i] * 0.06) * 0.0005;
+    for (let i = 0; i < arr.length; i += 3) arr[i + 1] += Math.sin(t * 0.25 + arr[i] * 0.05) * 0.0004;
     particles.geometry.attributes.position.needsUpdate = true;
   }
 
