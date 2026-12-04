@@ -27,6 +27,8 @@ let clock = new THREE.Clock();
 let particles, smallFish, school = [], companion = null;
 let plants = [], foodParticles = [];
 let isDragging = false, lastPointerX = 0;
+let mediaRecorder = null, recordedChunks = [], isRecording = false, recordStart = 0;
+const recordEvents = [];
 
 function loadState() {
   try {
@@ -278,14 +280,74 @@ function clampScroll() {
   targetScroll = THREE.MathUtils.clamp(targetScroll, -max, max);
 }
 
+function logEvent(type, data = {}) {
+  if (!isRecording) return;
+  recordEvents.push({ t: +(performance.now() - recordStart).toFixed(1), type, ...data });
+}
+
+function startRecording() {
+  if (isRecording) return;
+  try {
+    const stream = renderer.domElement.captureStream(30);
+    mediaRecorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9' });
+  } catch (e) {
+    mediaRecorder = new MediaRecorder(renderer.domElement.captureStream(30));
+  }
+  recordedChunks = [];
+  recordEvents.length = 0;
+  recordStart = performance.now();
+  mediaRecorder.ondataavailable = (e) => { if (e.data.size) recordedChunks.push(e.data); };
+  mediaRecorder.onstop = downloadRecording;
+  mediaRecorder.start(200);
+  isRecording = true;
+  const btn = document.getElementById('btn-record');
+  btn.textContent = 'Stop';
+  btn.classList.add('active');
+}
+
+function stopRecording() {
+  if (!isRecording || !mediaRecorder) return;
+  mediaRecorder.stop();
+  isRecording = false;
+  const btn = document.getElementById('btn-record');
+  btn.textContent = 'Record';
+  btn.classList.remove('active');
+}
+
+function downloadRecording() {
+  const ts = Date.now();
+  const vBlob = new Blob(recordedChunks, { type: 'video/webm' });
+  const va = document.createElement('a');
+  va.href = URL.createObjectURL(vBlob);
+  va.download = `be-xanh-${ts}.webm`;
+  va.click();
+
+  const json = {
+    app: 'be-xanh-vo-han',
+    version: 'v2',
+    durationMs: Math.round(performance.now() - recordStart),
+    finalFishProgress: fishProgress,
+    lightMode,
+    events: recordEvents,
+    recordedAt: new Date().toISOString()
+  };
+  const jBlob = new Blob([JSON.stringify(json, null, 2)], { type: 'application/json' });
+  const ja = document.createElement('a');
+  ja.href = URL.createObjectURL(jBlob);
+  ja.download = `be-xanh-${ts}.json`;
+  ja.click();
+}
+
 function setupUI() {
-  document.getElementById('btn-feed').onclick = () => { spawnFood(scrollOffset); advanceProgress(0.03); };
-  document.getElementById('btn-care').onclick = () => advanceProgress(0.05);
-  document.getElementById('btn-light').onclick = () => { lightMode = (lightMode + 1) % 3; applyLightMode(); saveState(); };
+  document.getElementById('btn-feed').onclick = () => { logEvent('feed'); spawnFood(scrollOffset); advanceProgress(0.03); };
+  document.getElementById('btn-care').onclick = () => { logEvent('care'); advanceProgress(0.05); };
+  document.getElementById('btn-light').onclick = () => { lightMode = (lightMode + 1) % 3; logEvent('light', { mode: lightMode }); applyLightMode(); saveState(); };
   document.getElementById('btn-view').onclick = () => {
     viewMode = !viewMode;
+    logEvent('view', { on: viewMode });
     uiEls.forEach(el => el.classList.toggle('hidden', viewMode));
   };
+  document.getElementById('btn-record').onclick = () => isRecording ? stopRecording() : startRecording();
 }
 
 function advanceProgress(amount) {
