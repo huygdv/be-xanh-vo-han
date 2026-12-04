@@ -66,14 +66,18 @@ function init() {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.15;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   container.appendChild(renderer.domElement);
 
   ambient = new THREE.AmbientLight(0x88aacc, 0.35);
   scene.add(ambient);
 
-  keyLight = new THREE.DirectionalLight(0xfff1d6, 1.15);
+  keyLight = new THREE.DirectionalLight(0xfff1d6, 1.4);
   keyLight.position.set(5, 9, 7);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(1024, 1024);
   scene.add(keyLight);
 
   const fill = new THREE.DirectionalLight(0x6eb8b2, 0.35);
@@ -119,8 +123,9 @@ function createTankStructure() {
   tankGroup.add(back);
 
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xa8d0e0, transparent: true, opacity: 0.06,
-    roughness: 0.08, transmission: 0.85, thickness: 0.25
+    color: 0xb8e0f0, transparent: true, opacity: 0.08,
+    roughness: 0.04, transmission: 0.92, thickness: 0.4,
+    clearcoat: 0.8, clearcoatRoughness: 0.1
   });
   const front = new THREE.Mesh(new THREE.PlaneGeometry(totalW + 2, TANK_HEIGHT + 0.5), glassMat);
   front.position.set(0, 0, TANK_DEPTH / 2 + 0.05);
